@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MyApi.Controllers;
@@ -6,159 +8,65 @@ using MyApi.Models.DTOs;
 
 namespace Backend.Tests;
 
-public class OrderControllerTests
+public sealed class OrderControllerTests
 {
-    private AtelierContext CreateContext()
+    [Fact]
+    public async Task OrderUsesCatalogPriceAndSessionOwnerAndRetriesSafely()
     {
-        var options = new DbContextOptionsBuilder<AtelierContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        await using var db = CreateContext();
+        db.Users.Add(new User { Id = 1, Username = "client" });
+        db.Services.Add(new Service { Id = 10, Name = "Подгонка одежды", Price = 1500m });
+        await db.SaveChangesAsync();
 
-        return new AtelierContext(options);
-    }
-    
-    private OrdersController CreateController(AtelierContext context)
-    {
-        return new OrdersController(context);
-    }
-    
-    private Order CreateValidOrder(int id = 1)
-    {
-        return new Order
+        var controller = CreateController(db, 1);
+        var request = new CreateOrderDto
         {
-            Id = id,
-            CustomerName = $"Customer {id}",
-            TgUsername = "testuser",
-            Phone = $"+123456789{id}",
-            ServiceIds = new List<int> { 1, 2, 3 },
-            ServiceNames = new List<string> { "Service 1", "Service 2", "Service 3" },
-            TotalPrice = 1000,
-            Status = "New",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
+            FirstName = "Анна", Phone = "+79990001122", ServiceIds = [10], RequestId = Guid.NewGuid()
         };
+        var first = Assert.IsType<ObjectResult>(await controller.Create(request, default));
+        Assert.Equal(201, first.StatusCode);
+        Assert.IsType<OkObjectResult>(await controller.Create(request, default));
+        var order = Assert.Single(db.Orders);
+        Assert.Equal(1, order.UserId);
+        Assert.Equal(1500m, order.TotalPrice);
+        Assert.Equal("New", order.Status);
+        Assert.Equal("Подгонка одежды", Assert.Single(order.ServiceNames));
+        Assert.Equal("Анна", Assert.Single(db.Users).FirstName);
     }
 
-    private OrderDto CreateValidOrderDto(int? id = null)
+    [Fact]
+    public async Task MineReturnsOnlyOrdersOwnedByTheCaller()
     {
-        return new OrderDto
+        await using var db = CreateContext();
+        db.Orders.AddRange(new Order { Id = 1, UserId = 1 }, new Order { Id = 2, UserId = 2 });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<OkObjectResult>(await CreateController(db, 1).Mine());
+        var orders = Assert.IsAssignableFrom<IEnumerable<OrderDto>>(result.Value);
+        Assert.Equal(1, Assert.Single(orders).Id);
+    }
+
+    [Fact]
+    public async Task StatusOnlyMovesToTheNextStage()
+    {
+        await using var db = CreateContext();
+        db.Orders.Add(new Order { Id = 1, UserId = 1 });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, 1);
+        Assert.IsType<ConflictObjectResult>(await controller.UpdateStatus(1, new("Issued"), default));
+        Assert.IsType<OkObjectResult>(await controller.UpdateStatus(1, new("InProgress"), default));
+    }
+
+    private static AtelierContext CreateContext() => new(new DbContextOptionsBuilder<AtelierContext>()
+        .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+
+    private static OrdersController CreateController(AtelierContext db, int userId) => new(db)
+    {
+        ControllerContext = new ControllerContext
         {
-            Id = id,
-            CustomerName = "Test Client",
-            TgUsername = "testuser",
-            Phone = "+123456789",
-            ServiceIds = new List<int> { 1, 2 },
-            ServiceNames = new List<string> { "Service A", "Service B" },
-            TotalPrice = 1500,
-            Status = "New",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        };
-    }
-    
-    private User CreateValidUser(int id = 1)
-    {
-        return new User
-        {
-            Id = id,
-            Username = "testuser",
-            IsActive = true
-        };
-    }
-    
-    //GetAll 
-    [Fact]
-    public void GetAll_ReturnsOk()
-    {
-        var context = CreateContext();
-        context.Orders.Add(CreateValidOrder());
-        context.SaveChanges();
-
-        var controller = CreateController(context);
-
-        var result = controller.GetAll();
-
-        Assert.IsType<OkObjectResult>(result);
-    }
-    
-    //GetById заказ не найден
-    [Fact]
-    public void GetById_NotFound()
-    {
-        var context = CreateContext();
-        var controller = CreateController(context);
-
-        var result = controller.GetById(1);
-
-        Assert.IsType<NotFoundObjectResult>(result);
-    }
-    
-    //успешное создание
-    [Fact]
-    public void Create_ValidOrder_ReturnsCreated()
-    {
-        var context = CreateContext();
-
-        context.Users.Add(CreateValidUser());
-        context.SaveChanges();
-
-        var controller = CreateController(context);
-
-        var dto = CreateValidOrderDto();
-
-        var result = controller.Create(dto);
-
-        Assert.IsType<CreatedAtActionResult>(result);
-        Assert.Single(context.Orders);
-    }
-    
-    //create - пользователь не найден
-    [Fact]
-    public void Create_UserNotFound_ReturnsBadRequest()
-    {
-        var context = CreateContext();
-        var controller = CreateController(context);
-
-        var dto = CreateValidOrderDto();
-        dto.TgUsername = "unknown";
-
-        var result = controller.Create(dto);
-
-        Assert.IsType<BadRequestObjectResult>(result);
-    }
-    
-    //успешное обновление
-    [Fact]
-    public void UpdateStatus_ValidOrder_ReturnsOk()
-    {
-        var context = CreateContext();
-
-        var order = CreateValidOrder();
-        context.Orders.Add(order);
-        context.SaveChanges();
-
-        var controller = CreateController(context);
-
-        var result = controller.UpdateStatus(1, "Done");
-
-        Assert.IsType<OkObjectResult>(result);
-        Assert.Equal("Done", context.Orders.First().Status);
-    }
-    
-    //успешное удаление
-    [Fact]
-    public void Delete_ExistingOrder_ReturnsNoContent()
-    {
-        var context = CreateContext();
-
-        context.Orders.Add(CreateValidOrder());
-        context.SaveChanges();
-
-        var controller = CreateController(context);
-
-        var result = controller.Delete(1);
-
-        Assert.IsType<NoContentResult>(result);
-        Assert.Empty(context.Orders);
-    }
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.NameIdentifier, userId.ToString())], "Test"))
+            }
+        }
+    };
 }

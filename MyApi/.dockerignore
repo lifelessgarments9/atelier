@@ -1,0 +1,11 @@
+**
+!MyApi.csproj
+!Program.cs
+!appsettings.json
+!Controllers/
+!Models/
+!Services/
+!Migrations/
+**/.env*
+**/appsettings.*.json
+**/*.sql

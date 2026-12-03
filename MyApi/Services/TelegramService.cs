@@ -1,95 +1,38 @@
-using System.Text;
+using System.Net.Http.Json;
 
-namespace MyApi.Services
+namespace MyApi.Services;
+
+public class TelegramService(HttpClient client, BotSettings settings, ILogger<TelegramService> logger)
 {
-    public class TelegramService : ITelegramService
+    public Task<bool> SetWebhookAsync(Uri address) =>
+        PostAsync("setWebhook", new
+        {
+            url = address.AbsoluteUri,
+            secret_token = settings.WebhookSecret,
+            allowed_updates = new[] { "message" }
+        }, CancellationToken.None);
+
+    public virtual Task<bool> SendMessageAsync(long chatId, string message, CancellationToken ct) =>
+        PostAsync("sendMessage", new { chat_id = chatId, text = message }, ct);
+
+    private async Task<bool> PostAsync(string method, object payload, CancellationToken ct)
     {
-        private readonly string _botToken;
-        private readonly HttpClient _httpClient;
-        private readonly ILogger<TelegramService> _logger;
-
-        public TelegramService(IConfiguration config, ILogger<TelegramService> logger)
+        try
         {
-            _botToken = config["BotConfig:Token"];
-            _httpClient = new HttpClient();
-            _logger = logger;
+            using var response = await client.PostAsJsonAsync($"/bot{settings.Token}/{method}", payload, ct);
+            if (!response.IsSuccessStatusCode)
+                logger.LogWarning("Telegram {Method} returned HTTP {Status}.", method, (int)response.StatusCode);
+            return response.IsSuccessStatusCode;
         }
-
-        public async Task<bool> SendMessageAsync(string username, string message)
+        catch (HttpRequestException)
         {
-            try
-            {
-                var cleanUsername = username.Trim().Replace("@", "");
-                
-                var url = $"https://api.telegram.org/bot{_botToken}/sendMessage";
-                var data = new
-                {
-                    chat_id = $"@{cleanUsername}",
-                    text = message,
-                    parse_mode = "Markdown"
-                };
-
-                var json = System.Text.Json.JsonSerializer.Serialize(data);
-                var content = new StringContent(json, Encoding.UTF8, "application/json");
-                var response = await _httpClient.PostAsync(url, content);
-                var responseContent = await response.Content.ReadAsStringAsync();
-
-                if (response.IsSuccessStatusCode)
-                {
-                    _logger.LogInformation($"Сообщение отправлено пользователю @{cleanUsername}");
-                    return true;
-                }
-                else
-                {
-                    try
-                    {
-                        var errorResponse = System.Text.Json.JsonSerializer.Deserialize<TelegramErrorResponse>(responseContent);
-                        _logger.LogWarning($"Telegram API error: {errorResponse?.Description}");
-                    }
-                    catch
-                    {
-                        _logger.LogWarning($"Telegram raw error: {responseContent}");
-                    }
-                    
-                    return false;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, $"Ошибка отправки сообщения пользователю @{username}");
-                return false;
-            }
+            logger.LogWarning("Telegram {Method} could not reach Telegram.", method);
+            return false;
         }
-
-        public async Task<bool> SendMessageByChatId(long chatId, string message)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            try
-            {
-                var url = $"https://api.telegram.org/bot{_botToken}/sendMessage";
-                var data = new
-                {
-                    chat_id = chatId,
-                    text = message,
-                    parse_mode = "Markdown"
-                };
-
-                var json = System.Text.Json.JsonSerializer.Serialize(data);
-                var content = new StringContent(json, Encoding.UTF8, "application/json");
-                var response = await _httpClient.PostAsync(url, content);
-                return response.IsSuccessStatusCode;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, $"Ошибка отправки сообщения в чат {chatId}");
-                return false;
-            }
+            logger.LogWarning("Telegram {Method} timed out.", method);
+            return false;
         }
-    }
-
-    public class TelegramErrorResponse
-    {
-        public bool Ok { get; set; }
-        public int ErrorCode { get; set; }
-        public string Description { get; set; } = string.Empty;
     }
 }

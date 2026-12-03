@@ -6,10 +6,9 @@ public class UserDto
         
     public string TgUsername { get; set; } = string.Empty;
         
+    public string FirstName { get; set; } = string.Empty;
     // Password только для создания (обязателен при создании, игнорируется при обновлении)
     public string? Password { get; set; }
-        
-    public string FirstName { get; set; } = string.Empty;
         
     public string LastName { get; set; } = string.Empty;
         

@@ -1,89 +1,47 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using MyApi.Models;
+
 namespace MyApi.Controllers;
 
 [ApiController]
-[Route("api/[controller]")]
-public class ServicesController : ControllerBase
+[Route("api/services")]
+public sealed class ServicesController(AtelierContext db) : ControllerBase
 {
-    private readonly AtelierContext _context;
-
-    public ServicesController(AtelierContext context)
-    {
-        _context = context;
-    }
-
-    // Получить все услуги
     [HttpGet]
-    public IActionResult GetAll()
+    public async Task<IActionResult> GetAll(CancellationToken ct) =>
+        Ok(await db.Services.AsNoTracking().OrderBy(s => s.Id).ToListAsync(ct));
+
+    [HttpGet("{id:int}")]
+    public async Task<IActionResult> GetById(int id, CancellationToken ct)
     {
-        var services = _context.Services.ToList();
-        return Ok(services);
+        var service = await db.Services.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id, ct);
+        return service is null ? NotFound() : Ok(service);
     }
 
-    // Получить услугу по ID
-    [HttpGet("{id}")]
-    public IActionResult GetById(int id)
+    [HttpPost, Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Create(Service request, CancellationToken ct)
     {
-        var service = _context.Services.Find(id);
-        if (service == null)
-            return NotFound($"Услуга с ID {id} не найдена.");
-        return Ok(service);
+        request.Id = 0;
+        db.Services.Add(request);
+        await db.SaveChangesAsync(ct);
+        return CreatedAtAction(nameof(GetById), new { id = request.Id }, request);
     }
 
-    //Добавить новую услугу
-    [HttpPost]
-    public IActionResult Create([FromBody] Service newService)
+    [HttpPut("{id:int}"), Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Update(int id, Service request, CancellationToken ct)
     {
-        if (!ModelState.IsValid)
-            return BadRequest(ModelState);
-
-        _context.Services.Add(newService);
-        _context.SaveChanges();
-
-        return CreatedAtAction(nameof(GetById), new { id = newService.Id }, newService);
-    }
-
-    //Обновить услугу
-    [HttpPut("{id}")]
-    public IActionResult Update(int id, [FromBody] Service updatedService)
-    {
-        var service = _context.Services.Find(id);
-        if (service == null)
+        var service = await db.Services.FindAsync([id], ct);
+        if (service is null)
             return NotFound();
 
-        service.Name = updatedService.Name;
-        service.Price = updatedService.Price;
-        _context.SaveChanges();
-
+        service.Name = request.Name;
+        service.Price = request.Price;
+        service.Description = request.Description;
+        service.ModelFile = request.ModelFile;
+        service.PreviewFile = request.PreviewFile;
+        await db.SaveChangesAsync(ct);
         return Ok(service);
-    }
-
-    // Удалить услугу
-    [HttpDelete("{id}")]
-    public IActionResult Delete(int id)
-    {
-        var service = _context.Services.Find(id);
-        if (service == null)
-            return NotFound();
-
-        _context.Services.Remove(service);
-        _context.SaveChanges();
-
-        return NoContent();
     }
 }
-
-/* (http взаимодействие с бд)
- функционал:
-
-Получить все услуги [HttpGet] *
-
-Получить услугу по ID [HttpGet("{id}")] id
-
-Добавить новую услугу [HttpPost] +
-
-Обновить услугу [HttpPut("{id}")] upd
-
-Удалить услугу [HttpDelete("{id}")] -
-*/

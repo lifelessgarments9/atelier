@@ -1,5 +1,5 @@
 .profile-page {
-    min-height: 100vh;
+    min-height: 100vh; /**/
     padding: 20px;
 }
 
@@ -72,6 +72,12 @@
     padding: 30px;
     min-height: 400px;
 }
+
+/*ава*/
+.profile-avatar {
+    position: relative;
+}
+
 
 /* Profile Info Styles */
 .profile-info-card {

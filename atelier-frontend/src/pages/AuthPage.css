@@ -1,4 +1,46 @@
-/* AuthPage.css */
+
+
+.output {
+    opacity: 1;
+}
+
+
+
+@keyframes fadeInSlideUp {
+    0% {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    15% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    85% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+}
+
+
+.output.fast-fade {
+    animation: fastFadeOut 0.2s ease-out forwards;
+}
+
+@keyframes fastFadeOut {
+    0% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+
+
+/*  */
 .auth-page {
     min-height: 100vh;
     display: flex;

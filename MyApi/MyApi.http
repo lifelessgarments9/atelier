@@ -1,6 +1,11 @@
-@MyApi_HostAddress = http://localhost:5041
+@host = http://localhost:5041
 
-GET {{MyApi_HostAddress}}/weatherforecast/
-Accept: application/json
+GET {{host}}/api/health
 
 ###
+
+GET {{host}}/api/services
+
+###
+
+GET {{host}}/api/me

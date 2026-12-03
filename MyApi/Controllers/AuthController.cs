@@ -1,134 +1,150 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using MyApi.Models;
 using MyApi.Models.DTOs;
 using MyApi.Services;
+using Npgsql;
 
-namespace MyApi.Controllers
+namespace MyApi.Controllers;
+
+[ApiController]
+[Route("api/auth")]
+public sealed class AuthController(AtelierContext db, BotSettings bot) : ControllerBase
 {
-    [ApiController]
-    [Route("api/[controller]")]
-    public class AuthController : ControllerBase
+    [HttpPost("register"), EnableRateLimiting("auth")]
+    public async Task<IActionResult> Register(RegisterDto request, CancellationToken ct)
     {
-        private readonly AtelierContext _context;
-        private readonly ITelegramService _telegram;
-        private readonly ILogger<AuthController> _logger;
+        if (!bot.Enabled)
+            return Problem("Регистрация через Telegram пока недоступна.", statusCode: 503);
+        if (Encoding.UTF8.GetByteCount(request.Password) > 72)
+            return Problem("Пароль должен занимать не более 72 байт.", statusCode: 400);
 
-        public AuthController(AtelierContext context, ITelegramService telegram, ILogger<AuthController> logger)
+        var username = RegistrationSecurity.NormalizeUsername(request.TgUsername);
+        var existing = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Username == username, ct);
+        if (existing is not null &&
+            (!existing.IsActive || existing.IsTelegramVerified ||
+                !BCrypt.Net.BCrypt.Verify(request.Password, existing.PasswordHash)))
+            return Problem("Имя уже используется. Для старого аккаунта введите его действующий пароль.", statusCode: 409);
+
+        if (existing is null && request.Password.Length < 8)
+            return Problem("Новый пароль должен содержать минимум 8 символов.", statusCode: 400);
+
+        var now = DateTime.UtcNow;
+        if (db.Database.IsRelational())
+            await db.PendingRegistrations.Where(r => r.ExpiresAt <= now).ExecuteDeleteAsync(ct);
+
+        var challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        db.PendingRegistrations.Add(new PendingRegistration
         {
-            _context = context;
-            _telegram = telegram;
-            _logger = logger;
-        }
+            ChallengeHash = RegistrationSecurity.HashChallenge(challenge),
+            Username = username,
+            PasswordHash = existing?.PasswordHash ?? BCrypt.Net.BCrypt.HashPassword(request.Password),
+            ExistingUserId = existing?.Id,
+            ExpiresAt = now.AddMinutes(15)
+        });
+        await db.SaveChangesAsync(ct);
+        return Ok(new { challenge, deepLink = $"https://t.me/{bot.Username}?start=register_{challenge}" });
+    }
 
-        [HttpPost("register")]
-        public async Task<IActionResult> Register([FromBody] RegisterDto request)
+    [HttpPost("verify"), EnableRateLimiting("auth")]
+    public async Task<IActionResult> Verify(VerifyTelegramDto request, CancellationToken ct)
+    {
+        if (!bot.Enabled)
+            return Problem("Регистрация через Telegram пока недоступна.", statusCode: 503);
+
+        var hash = RegistrationSecurity.HashChallenge(request.Challenge);
+        var now = DateTime.UtcNow;
+        var pending = await db.PendingRegistrations.SingleOrDefaultAsync(
+            p => p.ChallengeHash == hash && p.ExpiresAt > now, ct);
+        if (pending?.TelegramUserId is null || pending.Attempts >= RegistrationSecurity.MaxAttempts)
+            return InvalidCode();
+
+        if (!RegistrationSecurity.Matches(request.Code, RegistrationSecurity.CodeFor(hash, bot.WebhookSecret)))
         {
-            var cleanUsername = request.TgUsername.Replace("@", "").Trim();
-            
-            // Проверяем, нет ли уже пользователя с таким username
-            
-            var existingUser = await _context.Users
-                .FirstOrDefaultAsync(u => u.Username == cleanUsername);
-                
-            if (existingUser != null)
-            {
-                return BadRequest(new { message = "Пользователь с таким username уже существует" });
-            }
-            
-
-            // Генерируем токен для deep link
-            var token = Guid.NewGuid().ToString("N");
-            var deepLink = $"https://t.me/AtelierAuthBot?start=register_{token}";
-
-            // Сохраняем ожидающую регистрацию
-            var pendingReg = new PendingRegistration
-            {
-                Token = token,
-                Username = cleanUsername,
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
-                CreatedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddMinutes(30)
-            };
-
-            _context.PendingRegistrations.Add(pendingReg);
-            await _context.SaveChangesAsync();
-
-            // Пытаемся отправить сообщение, но не блокируем процесс
+            pending.Attempts++;
+            pending.Version = Guid.NewGuid();
             try
             {
-                var messageSent = await _telegram.SendMessageAsync(cleanUsername,
-                    $"🔐 Регистрация в Atelier\n\n" +
-                    $"Для завершения регистрации перейдите по ссылке:\n{deepLink}");
-
-                if (!messageSent)//false
-                {
-                    _logger.LogWarning($"Не удалось отправить сообщение пользователю @{cleanUsername}");
-                }
+                await db.SaveChangesAsync(ct);
             }
-            catch (Exception ex)
+            catch (DbUpdateConcurrencyException)
             {
-                _logger.LogWarning(ex, $"Ошибка отправки сообщения пользователю @{cleanUsername}");
+                return Conflict(new { message = "Попытка уже обработана. Повторите запрос." });
             }
-
-            // Всегда возвращаем успех с deep link
-            return Ok(new { 
-                message = "Регистрация начата",
-                deepLink = deepLink
-            });
+            return InvalidCode();
         }
 
-        [HttpPost("verify")]
-        public async Task<IActionResult> Verify([FromBody] VerifyTelegramDto request)
+        User user;
+        if (pending.ExistingUserId is int existingId)
         {
-            var cleanUsername = request.TgUsername.Replace("@", "").Trim();
-            
-            var pendingReg = await _context.PendingRegistrations
-                .FirstOrDefaultAsync(pr => pr.Username == cleanUsername && 
-                                         pr.VerificationCode == request.Code &&
-                                         pr.ExpiresAt > DateTime.UtcNow);
-
-            if (pendingReg == null)
-            {
-                return BadRequest(new { message = "Неверный код или код устарел" });
-            }
-
-            // Создаем пользователя
-            var user = new User
-            {
-                Username = cleanUsername,
-                PasswordHash = pendingReg.PasswordHash,
-                TelegramChatId = pendingReg.TelegramChatId,
-                IsTelegramVerified = true
-            };
-
-            _context.Users.Add(user);
-            _context.PendingRegistrations.Remove(pendingReg);
-            await _context.SaveChangesAsync();
-
-            return Ok(new { 
-                message = "Telegram успешно подтвержден",
-                username = cleanUsername
-            });
+            var existing = await db.Users.SingleOrDefaultAsync(u => u.Id == existingId, ct);
+            if (existing is not { IsActive: true, IsTelegramVerified: false } ||
+                existing.Username != pending.Username || existing.PasswordHash != pending.PasswordHash)
+                return InvalidCode();
+            user = existing;
         }
-        
-        [HttpPost("login")]
-        public async Task<IActionResult> Login([FromBody] RegisterDto request)
+        else
         {
-            var cleanUsername = request.TgUsername.Replace("@", "").Trim();
-            
-            var user = await _context.Users
-                .FirstOrDefaultAsync(u => u.Username == cleanUsername);
-                
-            if (user == null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
-            {
-                return BadRequest(new { message = "Неверный username или пароль" });
-            }
-
-            return Ok(new { 
-                message = "Вход выполнен успешно",
-                username = user.Username,
-            });
+            user = new User { Username = pending.Username, PasswordHash = pending.PasswordHash };
+            db.Users.Add(user);
         }
+        user.TelegramChatId = pending.TelegramChatId;
+        user.TelegramUserId = pending.TelegramUserId;
+        user.IsTelegramVerified = true;
+        user.UpdatedAt = now;
+        db.PendingRegistrations.Remove(pending);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return InvalidCode();
+        }
+        catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return Problem("Этот Telegram-аккаунт уже зарегистрирован.", statusCode: 409);
+        }
+
+        return await SignIn(user);
+    }
+
+    [HttpPost("login"), EnableRateLimiting("auth")]
+    public async Task<IActionResult> Login(LoginDto request, CancellationToken ct)
+    {
+        var username = RegistrationSecurity.NormalizeUsername(request.TgUsername);
+        var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Username == username, ct);
+        if (user is not { IsActive: true, IsTelegramVerified: true } ||
+            Encoding.UTF8.GetByteCount(request.Password) > 72 ||
+            !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
+            return Problem("Неверные данные или аккаунт недоступен.", statusCode: 401);
+
+        return await SignIn(user);
+    }
+
+    [HttpPost("logout"), Authorize]
+    public async Task<IActionResult> Logout()
+    {
+        await HttpContext.SignOutAsync();
+        return NoContent();
+    }
+
+    private IActionResult InvalidCode() =>
+        BadRequest(new { message = "Код неверный, истёк или регистрация ещё не подтверждена в Telegram." });
+
+    private async Task<IActionResult> SignIn(User user)
+    {
+        var identity = new ClaimsIdentity(
+            [new(ClaimTypes.NameIdentifier, user.Id.ToString()), new(ClaimTypes.Role, user.Role)],
+            CookieAuthenticationDefaults.AuthenticationScheme);
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+        return Ok(new { username = user.Username });
     }
 }

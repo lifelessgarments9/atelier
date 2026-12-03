@@ -46,6 +46,11 @@ body {
   align-items: center;
   gap: 10px;
   margin-left: 0;
+  -webkit-user-select: none; /* Safari */
+  -moz-user-select: none;    /* Firefox */
+  -ms-user-select: none;     /* IE/Edge */
+  user-select: none;         /* Стандартный */
+  pointer-events: auto;      /* Управление событиями */
 }
 
 .logo {
@@ -317,4 +322,25 @@ body {
   .hero-title {
     font-size: 2rem;
   }
+}
+.model-preview {
+  display: block;
+  width: min(100%, 34rem);
+  margin-bottom: 1rem;
+}
+
+.model-viewer {
+  width: 100%;
+  height: clamp(18rem, 55vh, 36rem);
+  background: #f8f9fa;
+}
+
+.auth-form label,
+.new-order-page .form-group {
+  display: grid;
+  gap: .35rem;
+}
+
+.new-order-page fieldset {
+  margin-bottom: 1rem;
 }

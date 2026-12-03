@@ -1,277 +1,106 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api } from '../api';
 import './AuthPage.css';
-import { useNavigate } from 'react-router-dom';
 
-function AuthPage({onLogin }) {
-    const navigate = useNavigate();
-    const [activeTab, setActiveTab] = useState('login'); // register или login
-    const [step, setStep] = useState('register'); // register → verify (только для регистрации)
-    const [output, setOutput] = useState('');
-    const [deepLink, setDeepLink] = useState('');
+export default function AuthPage({ onLogin }) {
+    const [mode, setMode] = useState('login');
+    const [registration, setRegistration] = useState(null);
+    const [pending, setPending] = useState(false);
+    const [error, setError] = useState('');
 
-    const [registerData, setRegisterData] = useState({
-        tg: '',
-        pass: '',
-        confirmPass: ''
-    });
+    function switchMode(nextMode) {
+        setMode(nextMode);
+        setError('');
+        setRegistration(null);
+    }
 
-    const [verifyData, setVerifyData] = useState({
-        tg: '',
-        code: ''
-    });
-
-    const [loginData, setLoginData] = useState({
-        tg: '',
-        pass: ''
-    });
-
-    const API_URL = 'http://localhost:5041/api/auth';
-
-    const register = async () => {
-        if (registerData.pass !== registerData.confirmPass) {
-            setOutput('Пароли не совпадают');
-            return;
-        }
-        if (!registerData.tg) {
-            setOutput('Введите Telegram username');
-            return;
-        }
-        if (registerData.pass.length < 1) {
-            setOutput('Пароль должен содержать минимум 6 символов');
-            return;
-        }
-
+    async function submit(event) {
+        event.preventDefault();
+        if (pending) return;
+        const values = new FormData(event.currentTarget);
+        setPending(true);
+        setError('');
         try {
-            const cleanUsername = registerData.tg.replace('@', '').trim();
-            const res = await fetch(`${API_URL}/register`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    TgUsername: cleanUsername,
-                    Password: registerData.pass
-                })
-            });
-
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Ошибка регистрации');
-
-            // Сохраняем deep link и переходим к верификации
-            if (data.deepLink) {
-                setDeepLink(data.deepLink);
-                setOutput(`Регистрация начата! Перейдите по ссылке в Telegram.`);
+            if (registration) {
+                await api('/auth/verify', {
+                    method: 'POST',
+                    body: { challenge: registration.challenge, code: values.get('code') },
+                });
+                await onLogin();
             } else {
-                setOutput('Регистрация выполнена. Проверьте Telegram для получения кода.');
+                const password = values.get('password');
+                if (mode === 'register' && password !== values.get('confirmPassword')) {
+                    setError('Пароли не совпадают.');
+                    return;
+                }
+                const result = await api('/auth/' + mode, {
+                    method: 'POST',
+                    body: { tgUsername: values.get('username').trim(), password },
+                });
+                if (mode === 'register') setRegistration(result);
+                else await onLogin();
             }
-
-            setVerifyData({ tg: cleanUsername, code: '' });
-            setStep('verify');
-        } catch (err) {
-            setOutput(`❌ ${err.message}`);
+        } catch (failure) {
+            setError(failure.message);
+        } finally {
+            setPending(false);
         }
-    };
+    }
 
-    // ------------------ ВЕРИФИКАЦИЯ ------------------
-    const verify = async () => {
-        if (!verifyData.code) {
-            setOutput('Введите код из Telegram');
-            return;
-        }
-
-        try {
-            const res = await fetch(`${API_URL}/verify`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    TgUsername: verifyData.tg,
-                    Code: verifyData.code
-                })
-            });
-
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Ошибка подтверждения');
-
-            setOutput(`✅ Регистрация завершена! Добро пожаловать, ${data.username}!`);
-            setTimeout(() => {
-                onLogin(data.username); // передаем имя пользователя
-            }, 1500);
-        } catch (err) {
-            setOutput(`❌ ${err.message}`);
-        }
-    };
-
-    // ------------------ ВХОД ------------------
-    const login = async () => {
-        if (!loginData.tg || !loginData.pass) {
-            setOutput('Введите Telegram username и пароль');
-            return;
-        }
-
-        try {
-            const cleanUsername = loginData.tg.replace('@', '').trim();
-            const res = await fetch(`${API_URL}/login`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    TgUsername: cleanUsername,
-                    Password: loginData.pass
-                })
-            });
-
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Ошибка входа');
-
-            setOutput(`✅ Вход выполнен! Добро пожаловать, ${data.username}!`);
-            setTimeout(() => {
-                onLogin(data.username);
-            }, 1500);
-        } catch (err) {
-            setOutput(`❌ ${err.message}`);
-        }
-    };
-
-    // ------------------ UI ------------------
     return (
-        <div className="auth-page">
+        <main className="auth-page">
             <div className="auth-container">
-                <button className="back-btn" onClick={() => navigate('/')}>
-                    ← Назад на главную
-                </button>
-
+                <Link className="back-btn" to="/">← На главную</Link>
                 <div className="auth-tabs">
-                    <button
-                        className={`tab ${activeTab === 'login' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('login')}
-                    >
-                        Вход
-                    </button>
-                    <button
-                        className={`tab ${activeTab === 'register' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('register')}
-                    >
-                        Регистрация
-                    </button>
+                    {['login', 'register'].map(tab => (
+                        <button key={tab} type="button" disabled={pending}
+                            className={mode === tab ? 'tab active' : 'tab'}
+                            onClick={() => switchMode(tab)}>
+                            {tab === 'login' ? 'Вход' : 'Регистрация'}
+                        </button>
+                    ))}
                 </div>
-
-                {/* --- РЕГИСТРАЦИЯ --- */}
-                {activeTab === 'register' && step === 'register' && (
-                    <div className="auth-form">
-                        <h3>Создание аккаунта</h3>
-
-                        <div className="input-group">
-                            <input
-                                placeholder="Telegram username (без @)"
-                                value={registerData.tg}
-                                onChange={(e) => setRegisterData({ ...registerData, tg: e.target.value })}
-                                required
-                            />
-                        </div>
-
-                        <div className="input-group">
-                            <input
-                                placeholder="Пароль"
-                                type="password"
-                                value={registerData.pass}
-                                onChange={(e) => setRegisterData({ ...registerData, pass: e.target.value })}
-                                required
-                            />
-                        </div>
-
-                        <div className="input-group">
-                            <input
-                                placeholder="Подтвердите пароль"
-                                type="password"
-                                value={registerData.confirmPass}
-                                onChange={(e) => setRegisterData({ ...registerData, confirmPass: e.target.value })}
-                                required
-                            />
-                        </div>
-
-                        <button className="auth-submit-btn" onClick={register}>
-                            Зарегистрироваться
-                        </button>
-                    </div>
-                )}
-
-                {/* --- ПОДТВЕРЖДЕНИЕ КОДА (только для регистрации) --- */}
-                {activeTab === 'register' && step === 'verify' && (
-                    <div className="auth-form">
-                        <h3>Введите код подтверждения</h3>
-                        <p>Мы отправили код на Telegram @{verifyData.tg}</p>
-
-                        {deepLink && (
-                            <div className="deep-link-section">
-                                <p><strong>Шаг 1:</strong> Перейдите по ссылке в Telegram:</p>
-                                <div className="deep-link-container">
-                                    <a href={deepLink} target="_blank" rel="noopener noreferrer" className="deep-link">
-                                        Нажмите чтобы открыть Telegram
-                                    </a>
-                                    <button
-                                        className="copy-btn"
-                                        onClick={() => navigator.clipboard.writeText(deepLink)}
-                                        title="Скопировать ссылку"
-                                    >
-                                        скопировать img
-                                    </button>
-                                </div>
-                                <p><strong>Шаг 2:</strong> Бот отправит вам 6-значный код</p>
-                                <p><strong>Шаг 3:</strong> Введите код ниже:</p>
-                            </div>
-                        )}
-
-                        <div className="input-group">
-                            <input
-                                placeholder="Введите 6-значный код из Telegram"
-                                value={verifyData.code}
-                                onChange={(e) => setVerifyData({ ...verifyData, code: e.target.value })}
-                                maxLength={6}
-                                required
-                            />
-                        </div>
-
-                        <button className="auth-submit-btn" onClick={verify}>
-                            Завершить регистрацию
-                        </button>
-
-                        <button className="auth-link-btn" onClick={() => setStep('register')}>
-                            ← Назад к регистрации
-                        </button>
-                    </div>
-                )}
-
-                {/* --- ВХОД --- */}
-                {activeTab === 'login' && (
-                    <div className="auth-form">
-                        <h3>Вход в аккаунт</h3>
-
-                        <div className="input-group">
-                            <input
-                                placeholder="Telegram username (без @)"
-                                value={loginData.tg}
-                                onChange={(e) => setLoginData({ ...loginData, tg: e.target.value })}
-                                required
-                            />
-                        </div>
-
-                        <div className="input-group">
-                            <input
-                                placeholder="Пароль"
-                                type="password"
-                                value={loginData.pass}
-                                onChange={(e) => setLoginData({ ...loginData, pass: e.target.value })}
-                                required
-                            />
-                        </div>
-
-                        <button className="auth-submit-btn" onClick={login}>
-                            Войти
-                        </button>
-                    </div>
-                )}
-
-                {output && <pre className="output">{output}</pre>}
+                <form key={registration ? 'verify' : mode} className="auth-form" onSubmit={submit}>
+                    {registration ? (
+                        <>
+                            <h1>Подтверждение Telegram</h1>
+                            <p>Откройте бота, нажмите «Запустить» и введите полученный код.</p>
+                            <a className="deep-link" href={registration.deepLink} target="_blank" rel="noreferrer">Открыть Telegram</a>
+                            <label>Код из Telegram
+                                <input name="code" inputMode="numeric" autoComplete="one-time-code"
+                                    maxLength={6} pattern="[0-9]{6}" required />
+                            </label>
+                        </>
+                    ) : (
+                        <>
+                            <h1>{mode === 'login' ? 'Вход в аккаунт' : 'Создание аккаунта'}</h1>
+                            <label>Имя пользователя Telegram
+                                <input name="username" autoComplete="username" required pattern="@?[A-Za-z0-9_]{5,32}" />
+                            </label>
+                            <label>Пароль
+                                <input name="password" type="password" required maxLength={72}
+                                    aria-describedby={mode === "register" ? "password-hint" : undefined}
+                                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'} />
+                            </label>
+                            {mode === 'register' && (
+                                <label>Подтвердите пароль
+                                    <small id="password-hint">Новый пароль должен содержать минимум 8 символов.</small>
+                                    <input name="confirmPassword" type="password" autoComplete="new-password" required />
+                                </label>
+                            )}
+                        </>
+                    )}
+                    {error && <p role="alert">{error}</p>}
+                    <button className="auth-submit-btn" disabled={pending}>
+                        {pending ? 'Подождите…' : registration ? 'Подтвердить' : mode === 'login' ? 'Войти' : 'Продолжить'}
+                    </button>
+                    {registration && (
+                        <button type="button" className="auth-link-btn" disabled={pending}
+                            onClick={() => switchMode('register')}>Начать регистрацию заново</button>
+                    )}
+                </form>
             </div>
-        </div>
+        </main>
     );
 }
-
-export default AuthPage;

@@ -1,0 +1,64 @@
+name: Verify Atelier
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: atelier
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: atelier
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atelier -d atelier"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_NAME: atelier
+      DB_USERNAME: atelier
+      DB_PASSWORD: local-ci-only
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://127.0.0.1:5041
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test Backend.Tests/Backend.Tests.csproj -c Release
+      - run: dotnet run --project MyApi -c Release --no-build --no-launch-profile -- --migrate
+      - name: Check public and protected routes
+        run: |
+          dotnet run --project MyApi -c Release --no-build --no-launch-profile &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:5041/api/health
+          curl -fsS http://127.0.0.1:5041/api/services
+          for route in me me/orders orders; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5041/api/$route")" = 401
+          done
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: atelier-frontend
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: atelier-frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test -- --watchAll=false --runInBand

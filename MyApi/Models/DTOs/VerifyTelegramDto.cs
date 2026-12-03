@@ -1,8 +1,12 @@
-namespace MyApi.Models.DTOs
+using System.ComponentModel.DataAnnotations;
+
+namespace MyApi.Models.DTOs;
+
+public sealed class VerifyTelegramDto
 {
-    public class VerifyTelegramDto
-    {
-        public string TgUsername { get; set; } = string.Empty;
-        public string Code { get; set; } = string.Empty;
-    }
+    [Required, RegularExpression("[a-f0-9]{48}")]
+    public string Challenge { get; set; } = "";
+
+    [Required, RegularExpression("[0-9]{6}")]
+    public string Code { get; set; } = "";
 }

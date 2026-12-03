@@ -1,8 +1,12 @@
-namespace MyApi.Models.DTOs
+using System.ComponentModel.DataAnnotations;
+
+namespace MyApi.Models.DTOs;
+
+public sealed class RegisterDto
 {
-    public class RegisterDto
-    {
-        public string TgUsername { get; set; } = string.Empty;
-        public string Password { get; set; } = string.Empty;
-    }
+    [Required, RegularExpression("@?[A-Za-z0-9_]{5,32}")]
+    public string TgUsername { get; set; } = "";
+
+    [Required, StringLength(72)]
+    public string Password { get; set; } = "";
 }

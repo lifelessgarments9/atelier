@@ -1,6 +1,8 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using MyApi.Controllers;
 using MyApi.Models;
@@ -9,151 +11,140 @@ using MyApi.Services;
 
 namespace Backend.Tests;
 
-public class AuthControllerTests
+public sealed class AuthControllerTests
 {
-    private AtelierContext CreateContext()
-    {
-        var options = new DbContextOptionsBuilder<AtelierContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+    private static readonly BotSettings Bot = new("123456:test_token", "AtelierAuthBot", new string('s', 32));
 
-        return new AtelierContext(options);
-    }
-    //контроллер с моками
-    private AuthController CreateController(AtelierContext context)
-    {
-        var telegramMock = new Mock<ITelegramService>();
-        telegramMock
-            .Setup(t => t.SendMessageAsync(It.IsAny<string>(), It.IsAny<string>()))
-            .ReturnsAsync(true);
-
-        var loggerMock = new Mock<ILogger<AuthController>>();
-
-        return new AuthController(
-            context,
-            telegramMock.Object,
-            loggerMock.Object
-        );
-    }
-    
-    //Успешная регистрация
     [Fact]
-    public async Task Register_NewUser_ReturnsOk()
+    public async Task RegistrationRequiresMatchingTelegramConfirmationAndConsumesChallenge()
     {
-        var context = CreateContext();
-        var controller = CreateController(context);
-
-        var dto = new RegisterDto
+        await using var db = CreateContext();
+        var controller = CreateController(db);
+        var response = Assert.IsType<OkObjectResult>(await controller.Register(
+            new RegisterDto { TgUsername = "@Client1", Password = "test-password" }, default));
+        var challenge = (string)response.Value!.GetType().GetProperty("challenge")!.GetValue(response.Value)!;
+        var pending = Assert.Single(db.PendingRegistrations);
+        Assert.Equal("client1", pending.Username);
+        Assert.NotEqual(challenge, pending.ChallengeHash);
+        var request = new VerifyTelegramDto
         {
-            TgUsername = "test1",
-            Password = "sf8su5335"
+            Challenge = challenge,
+            Code = RegistrationSecurity.CodeFor(pending.ChallengeHash, Bot.WebhookSecret)
         };
 
-        var result = await controller.Register(dto);
+        Assert.IsType<BadRequestObjectResult>(await controller.Verify(request, default));
+        pending.TelegramUserId = 42;
+        pending.TelegramChatId = 42;
+        await db.SaveChangesAsync();
 
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.Equal(200, ok.StatusCode);
-
-        Assert.Single(context.PendingRegistrations);
+        Assert.IsType<OkObjectResult>(await controller.Verify(request, default));
+        Assert.Equal(42L, Assert.Single(db.Users).TelegramUserId);
+        Assert.Empty(db.PendingRegistrations);
+        Assert.IsType<BadRequestObjectResult>(await controller.Verify(request, default));
     }
 
-    //Регистрация с существующим username
     [Fact]
-    public async Task Register_ExistingUser_ReturnsBadRequest()
+    public async Task VerificationRejectsFurtherAttemptsAfterLimit()
     {
-        var context = CreateContext();
-        context.Users.Add(new User { Username = "test1" });
-        context.SaveChanges();
-
-        var controller = CreateController(context);
-
-        var dto = new RegisterDto
+        await using var db = CreateContext();
+        var controller = CreateController(db);
+        var challenge = new string('a', 48);
+        var pending = new PendingRegistration
         {
-            TgUsername = "test1",
-            Password = "4h334h"
+            ChallengeHash = RegistrationSecurity.HashChallenge(challenge),
+            Username = "client1",
+            TelegramUserId = 42,
+            TelegramChatId = 42,
+            ExpiresAt = DateTime.UtcNow.AddMinutes(10)
         };
+        db.PendingRegistrations.Add(pending);
+        await db.SaveChangesAsync();
 
-        var result = await controller.Register(dto);
+        var code = RegistrationSecurity.CodeFor(pending.ChallengeHash, Bot.WebhookSecret);
+        var request = new VerifyTelegramDto { Challenge = challenge, Code = code == "123456" ? "654321" : "123456" };
+        for (var attempt = 0; attempt < RegistrationSecurity.MaxAttempts; attempt++)
+            Assert.IsType<BadRequestObjectResult>(await controller.Verify(request, default));
 
-        Assert.IsType<BadRequestObjectResult>(result);
+        request.Code = code;
+        Assert.IsType<BadRequestObjectResult>(await controller.Verify(request, default));
+        Assert.Empty(db.Users);
     }
-    
-    //Успешный логин
-    [Fact]
-    public async Task Login_ValidCredentials_ReturnsOk()
-    {
-        var context = CreateContext();
 
-        context.Users.Add(new User
+    [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, true, false, false)]
+    public async Task LoginRequiresVerifiedActiveAccountAndCorrectPassword(bool active, bool verified, bool correct, bool succeeds)
+    {
+        await using var db = CreateContext();
+        db.Users.Add(new User
         {
-            Username = "testuser",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("u8up89")
+            Username = "client1", PasswordHash = BCrypt.Net.BCrypt.HashPassword("test-password"),
+            IsActive = active, IsTelegramVerified = verified
         });
-        context.SaveChanges();
+        await db.SaveChangesAsync();
 
-        var controller = CreateController(context);
-
-        var dto = new RegisterDto
-        {
-            TgUsername = "testuser",
-            Password = "u8up89"
-        };
-
-        var result = await controller.Login(dto);
-
-        Assert.IsType<OkObjectResult>(result);
+        var result = await CreateController(db).Login(
+            new LoginDto { TgUsername = "@Client1", Password = correct ? "test-password" : "wrong-password" }, default);
+        if (succeeds)
+            Assert.IsType<OkObjectResult>(result);
+        else
+            Assert.Equal(401, Assert.IsType<ObjectResult>(result).StatusCode);
     }
-    
-    //Неверный пароль
+
     [Fact]
-    public async Task Login_InvalidPassword_ReturnsBadRequest()
+    public async Task WebhookRequiresSecretAndTelegramAccountMatch()
     {
-        var context = CreateContext();
-
-        context.Users.Add(new User
+        await using var db = CreateContext();
+        var challenge = new string('b', 48);
+        db.PendingRegistrations.Add(new PendingRegistration
         {
-            Username = "testuser",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("8h9ubo")
-        });
-        context.SaveChanges();
-
-        var controller = CreateController(context);
-
-        var dto = new RegisterDto
-        {
-            TgUsername = "testuser",
-            Password = "trddrt6"
-        };
-
-        var result = await controller.Login(dto);
-
-        Assert.IsType<BadRequestObjectResult>(result);
-    }
-    
-    //неверный код Verify
-    [Fact]
-    public async Task Verify_InvalidCode_ReturnsBadRequest()
-    {
-        var context = CreateContext();
-
-        context.PendingRegistrations.Add(new PendingRegistration
-        {
-            Username = "testuser",
-            VerificationCode = "111111",
+            ChallengeHash = RegistrationSecurity.HashChallenge(challenge), Username = "client1",
             ExpiresAt = DateTime.UtcNow.AddMinutes(10)
         });
-        context.SaveChanges();
+        await db.SaveChangesAsync();
 
-        var controller = CreateController(context);
-
-        var dto = new VerifyTelegramDto
+        var telegram = new Mock<TelegramService>(new HttpClient(), Bot,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TelegramService>.Instance);
+        telegram.Setup(t => t.SendMessageAsync(It.IsAny<long>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var webhook = new TelegramWebhookController(db, telegram.Object, Bot)
         {
-            TgUsername = "testuser",
-            Code = "000000"
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
+        TelegramUpdate Update(string sender) => new(new TelegramMessage(
+            new TelegramUser(42, sender), new TelegramChat(42, "private"), "/start register_" + challenge));
 
-        var result = await controller.Verify(dto);
+        Assert.IsType<UnauthorizedResult>(await webhook.HandleWebhook(Update("client1"), default));
+        webhook.Request.Headers["X-Telegram-Bot-Api-Secret-Token"] = Bot.WebhookSecret;
+        Assert.IsType<OkResult>(await webhook.HandleWebhook(Update("another"), default));
+        Assert.Null(Assert.Single(db.PendingRegistrations).TelegramUserId);
+        Assert.IsType<OkResult>(await webhook.HandleWebhook(Update("CLIENT1"), default));
+        Assert.Equal(42L, Assert.Single(db.PendingRegistrations).TelegramUserId);
+    }
 
-        Assert.IsType<BadRequestObjectResult>(result);
+    private static AtelierContext CreateContext() => new(new DbContextOptionsBuilder<AtelierContext>()
+        .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+
+    private static AuthController CreateController(AtelierContext context)
+    {
+        var authentication = new Mock<IAuthenticationService>();
+        authentication.Setup(s => s.SignInAsync(It.IsAny<HttpContext>(), It.IsAny<string>(),
+            It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<AuthenticationProperties>())).Returns(Task.CompletedTask);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddControllers();
+        services.AddSingleton(authentication.Object);
+        return new AuthController(context, Bot)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    RequestServices = services.BuildServiceProvider()
+                }
+            }
+        };
     }
 }

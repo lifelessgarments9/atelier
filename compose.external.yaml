@@ -1,0 +1,13 @@
+services:
+  db:
+    profiles:
+      - bundled-db
+  migrate:
+    depends_on: !reset {}
+    environment:
+      DB_HOST: ${DB_HOST:?Set DB_HOST to the PostgreSQL server}
+      DB_SSL_MODE: ${DB_SSL_MODE:-VerifyFull}
+  api:
+    environment:
+      DB_HOST: ${DB_HOST:?Set DB_HOST to the PostgreSQL server}
+      DB_SSL_MODE: ${DB_SSL_MODE:-VerifyFull}

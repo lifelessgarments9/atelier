@@ -1,180 +1,126 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-
+using Microsoft.EntityFrameworkCore;
 using MyApi.Models;
 using MyApi.Models.DTOs;
+using Npgsql;
+
 namespace MyApi.Controllers;
 
 [ApiController]
-[Route("api/[controller]")]
-public class OrdersController : ControllerBase
+[Authorize]
+public sealed class OrdersController(AtelierContext db) : ControllerBase
 {
-    private readonly AtelierContext _context;
-
-    public OrdersController(AtelierContext context)
+    private static readonly IReadOnlyDictionary<string, string> NextStatus = new Dictionary<string, string>
     {
-        _context = context;
+        ["New"] = "InProgress",
+        ["InProgress"] = "Ready",
+        ["Ready"] = "Issued"
+    };
+
+    [HttpGet("api/me/orders")]
+    public async Task<IActionResult> Mine([FromQuery] int beforeId = int.MaxValue, CancellationToken ct = default)
+    {
+        if (!TryUserId(out var userId))
+            return Unauthorized();
+
+        return Ok((await db.Orders.AsNoTracking().Where(o => o.UserId == userId && o.Id < beforeId)
+            .OrderByDescending(o => o.Id).Take(100).ToListAsync(ct)).Select(ToDto));
     }
 
-    // GET: api/orders - возвращаем OrderDto
-    [HttpGet]
-    public IActionResult GetAll()
+    [HttpGet("api/orders"), Authorize(Roles = "Admin")]
+    public async Task<IActionResult> List([FromQuery] int beforeId = int.MaxValue, CancellationToken ct = default) =>
+        Ok((await db.Orders.AsNoTracking().Where(o => o.Id < beforeId)
+            .OrderByDescending(o => o.Id).Take(100).ToListAsync(ct)).Select(ToDto));
+
+    [HttpPost("api/orders")]
+    public async Task<IActionResult> Create(CreateOrderDto request, CancellationToken ct)
     {
-        var orders = _context.Orders
-            .OrderByDescending(o => o.CreatedAt)
-            .ToList()
-            
-            .Select(o => new OrderDto
-            {
-                Id = o.Id,
-                CustomerName = o.CustomerName,
-                TgUsername = o.TgUsername,
-                Phone = o.Phone,
-                ServiceIds = o.ServiceIds,
-                ServiceNames = o.ServiceNames,
-                TotalPrice = o.TotalPrice,
-                Status = o.Status,
-                CreatedAt = o.CreatedAt,
-                UpdatedAt = o.UpdatedAt
-            });
-        
-        return Ok(orders);
-    }
+        if (!TryUserId(out var userId))
+            return Unauthorized();
+        if (request.RequestId == Guid.Empty || request.ServiceIds.Length != request.ServiceIds.Distinct().Count() ||
+            request.ServiceIds.Any(id => id <= 0))
+            return BadRequest(new { message = "Проверьте выбранные услуги и идентификатор заявки." });
 
-    // GET: api/orders/5 - возвращаем OrderDto
-    [HttpGet("{id}")]
-    public IActionResult GetById(int id)
-    {
-        var order = _context.Orders.Find(id);
-        if (order == null)
-            return NotFound($"Заказ с ID {id} не найден.");
-        
-        return Ok(MapToDto(order));
-    }
+        var previousOrder = await FindRequest(userId, request.RequestId, ct);
+        if (previousOrder is not null)
+            return Ok(ToDto(previousOrder));
 
-    // POST: api/orders - принимаем OrderDto (без ID)
-    [HttpPost]
-    public IActionResult Create([FromBody] OrderDto orderDto)
-    {
-        if (!ModelState.IsValid)
-            return BadRequest(ModelState);
+        var services = await db.Services.AsNoTracking().Where(s => request.ServiceIds.Contains(s.Id))
+            .OrderBy(s => s.Id).ToListAsync(ct);
+        if (services.Count != request.ServiceIds.Length || services.Any(service => service.Price <= 0))
+            return BadRequest(new { message = "Одна из выбранных услуг больше недоступна." });
 
-        // Проверяем что ID не передан (для создания)
-        if (orderDto.Id.HasValue)
-            return BadRequest("Не указывайте ID при создании заказа");
+        var user = await db.Users.SingleOrDefaultAsync(u => u.Id == userId && u.IsActive, ct);
+        if (user is null)
+            return Unauthorized();
 
-        var user = _context.Users
-            .FirstOrDefault(u => u.Username == orderDto.TgUsername && u.IsActive);
-        if (user == null)
-            return BadRequest("Пользователь не найден");
-
-        var newOrder = new Order
+        var now = DateTime.UtcNow;
+        user.FirstName = request.FirstName.Trim();
+        user.LastName = request.LastName?.Trim();
+        user.Phone = request.Phone;
+        user.UpdatedAt = now;
+        var order = new Order
         {
-            UserId = user.Id,                
-            TgUsername = user.Username,      
-            CustomerName = orderDto.CustomerName,
-            Phone = orderDto.Phone,
-            ServiceIds = orderDto.ServiceIds,
-            ServiceNames = orderDto.ServiceNames,
-            TotalPrice = orderDto.TotalPrice,
-            Status = orderDto.Status ?? "New",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
+            RequestId = request.RequestId,
+            UserId = user.Id,
+            TgUsername = user.Username,
+            CustomerName = string.Join(" ", new[] { user.FirstName, user.LastName }.Where(s => !string.IsNullOrEmpty(s))),
+            Phone = request.Phone,
+            ServiceIds = services.Select(s => s.Id).ToList(),
+            ServiceNames = services.Select(s => s.Name).ToList(),
+            TotalPrice = services.Sum(s => s.Price),
+            CreatedAt = now,
+            UpdatedAt = now
         };
+        db.Orders.Add(order);
 
-
-        _context.Orders.Add(newOrder);
-        _context.SaveChanges();
-
-        return CreatedAtAction(nameof(GetById), new { id = newOrder.Id }, MapToDto(newOrder));
-    }
-
-    // PUT: api/orders/5 - принимаем OrderDto
-    [HttpPut("{id}")]
-    public IActionResult Update(int id, [FromBody] OrderDto orderDto)
-    {
-        if (!ModelState.IsValid)
-            return BadRequest(ModelState);
-
-        var order = _context.Orders.Find(id);
-        if (order == null)
-            return NotFound();
-
-        // Проверяем что ID в пути совпадает с ID в DTO (если указан)
-        if (orderDto.Id.HasValue && orderDto.Id.Value != id)
-            return BadRequest("ID в пути не совпадает с ID в теле запроса");
-
-        order.CustomerName = orderDto.CustomerName;
-        order.TgUsername = orderDto.TgUsername;
-        order.Phone = orderDto.Phone;
-        order.ServiceIds = orderDto.ServiceIds;
-        order.ServiceNames = orderDto.ServiceNames;
-        order.TotalPrice = orderDto.TotalPrice;
-        order.Status = orderDto.Status ?? order.Status;
-        order.UpdatedAt = DateTime.UtcNow;
-
-        _context.SaveChanges();
-        
-        return Ok(MapToDto(order));
-    }
-
-    // PATCH: api/orders/5/status
-    [HttpPatch("{id}/status")]
-    public IActionResult UpdateStatus(int id, [FromBody] string newStatus)
-    {
-        var order = _context.Orders.Find(id);
-        if (order == null)
-            return NotFound();
-
-        order.Status = newStatus;
-        order.UpdatedAt = DateTime.UtcNow;
-        _context.SaveChanges();
-        
-        return Ok(new { message = "Статус обновлен", status = newStatus });
-    }
-
-    // DELETE: api/orders/5
-    [HttpDelete("{id}")]
-    public IActionResult Delete(int id)
-    {
-        var order = _context.Orders.Find(id);
-        if (order == null)
-            return NotFound();
-
-        _context.Orders.Remove(order);
-        _context.SaveChanges();
-        return NoContent();
-    }
-
-    // Метод для преобразования Entity → DTO
-    private OrderDto MapToDto(Order order)
-    {
-        return new OrderDto
+        try
         {
-            Id = order.Id,
-            CustomerName = order.CustomerName,
-            TgUsername = order.TgUsername,
-            Phone = order.Phone,
-            ServiceIds = order.ServiceIds,
-            ServiceNames = order.ServiceNames,
-            TotalPrice = order.TotalPrice,
-            Status = order.Status,
-            CreatedAt = order.CreatedAt,
-            UpdatedAt = order.UpdatedAt
-        };
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException e) when (e.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "ux_orders_request" })
+        {
+            var duplicate = await FindRequest(userId, request.RequestId, ct);
+            if (duplicate is null)
+                throw;
+            return Ok(ToDto(duplicate));
+        }
+
+        return StatusCode(StatusCodes.Status201Created, ToDto(order));
     }
+
+    [HttpPatch("api/orders/{id:int}/status"), Authorize(Roles = "Admin")]
+    public async Task<IActionResult> UpdateStatus(int id, UpdateOrderStatusDto request, CancellationToken ct)
+    {
+        var order = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct);
+        if (order is null)
+            return NotFound();
+        if (request.Status == order.Status)
+            return Ok(ToDto(order));
+        if (!NextStatus.TryGetValue(order.Status, out var next) || next != request.Status)
+            return Conflict(new { message = "Этот переход статуса недоступен." });
+
+        order.Status = next;
+        order.UpdatedAt = DateTime.UtcNow;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "Статус уже изменён. Обновите список заказов." });
+        }
+        return Ok(ToDto(order));
+    }
+
+    private bool TryUserId(out int id) => int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out id);
+
+    private Task<Order?> FindRequest(int userId, Guid requestId, CancellationToken ct) =>
+        db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.UserId == userId && o.RequestId == requestId, ct);
+
+    private static OrderDto ToDto(Order order) => new(order.Id, order.CustomerName, order.Phone, order.ServiceIds,
+        order.ServiceNames, order.TotalPrice, order.Status, order.CreatedAt, order.UpdatedAt);
 }
-
-/* (http взаимодействие с бд)
- функционал:
-Получить все заказы [HttpGet] *
-
-Получить заказ по ID [HttpGet("{id}")] id
-
-Добавить новый заказ [HttpPost] +
-
-Обновить статус заказа [HttpPatch("{id}/status")] upd status
-
-Полное обновление (PUT) upd
-
-Удалить заказ [HttpDelete("{id}")] -
-*/

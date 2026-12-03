@@ -1,0 +1,98 @@
+name: atelier
+
+x-api: &api
+  image: ${COMPOSE_PROJECT_NAME:-atelier}-api
+  build:
+    context: ./MyApi
+
+x-db-env: &db-env
+  DB_HOST: ${DB_HOST:-db}
+  DB_PORT: ${DB_PORT:-5432}
+  DB_NAME: ${DB_NAME:-atelier}
+  DB_USERNAME: ${DB_USERNAME:-atelier}
+  DB_PASSWORD_FILE: /run/secrets/db_password
+  DB_SSL_MODE: ${DB_SSL_MODE:-Prefer}
+
+services:
+  db:
+    image: postgres:17
+    entrypoint: ["/bin/sh", "/opt/atelier/postgres-start.sh"]
+    environment:
+      DB_NAME: ${DB_NAME:-atelier}
+      DB_USERNAME: ${DB_USERNAME:-atelier}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres-start.sh:/opt/atelier/postgres-start.sh:ro
+      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/10-atelier.sh:ro
+    secrets:
+      - db_password
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *api
+    environment: *db-env
+    secrets:
+      - db_password
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["--migrate"]
+
+  api:
+    <<: *api
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *db-env
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      BOT_USERNAME: ${BOT_USERNAME:-}
+      BOT_WEBHOOK_SECRET: ${BOT_WEBHOOK_SECRET:-}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
+      KEYS_PATH: /keys
+      TRUSTED_PROXY_IP: ${NETWORK_PREFIX:-172.29.231}.2
+    secrets:
+      - db_password
+    volumes:
+      - cookie_keys:/keys
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./atelier-frontend
+      args:
+        REACT_APP_MODEL_BASE_URL: ${MODEL_BASE_URL:-/models}
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+      - ${MODELS_DIR:-./media/models}:/srv/media/models:ro
+    networks:
+      default:
+        ipv4_address: ${NETWORK_PREFIX:-172.29.231}.2
+    restart: unless-stopped
+
+secrets:
+  db_password:
+    environment: DB_PASSWORD
+
+volumes:
+  postgres_data:
+  cookie_keys:
+  caddy_data:
+  caddy_config:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${NETWORK_PREFIX:-172.29.231}.0/28
+          ip_range: ${NETWORK_PREFIX:-172.29.231}.8/29

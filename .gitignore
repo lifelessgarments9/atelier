@@ -1,26 +1,57 @@
-﻿# Build outputs
+# Build and local tools
 [Bb]in/
 [Oo]bj/
 [Dd]ebug/
 [Rr]elease/
+TestResults/
+.cache/
+.npm/
+.local/
+node_modules/
+build/
+dist/
 
-# Config files
-appsettings.json
-appsettings.*.json
+# Secrets
+.env
+.env.*
+!.env.example
 
-# IDE
+# IDE and local data
 .vs/
 .idea/
 .vscode/
 *.user
 *.suo
-
-# Frontend
-node_modules/
-build/
-dist/
-
-# System
 .DS_Store
 *.log
 *.db
+
+# 3D source and web exports are deployed as media
+/atelier-frontend/public/models/
+/media/models/*
+!/media/models/.gitignore
+
+# Public runtime assets
+/atelier-frontend/public/*
+!/atelier-frontend/public/index.html
+!/atelier-frontend/public/robots.txt
+!/atelier-frontend/public/forestlanguage.png
+!/atelier-frontend/public/anim/
+/atelier-frontend/public/anim/*
+!/atelier-frontend/public/anim/a.png
+!/atelier-frontend/public/ui/
+/atelier-frontend/public/ui/*
+!/atelier-frontend/public/ui/9.png
+!/atelier-frontend/public/ui/11.png
+!/atelier-frontend/public/ui/12.png
+!/atelier-frontend/public/ui/13.png
+!/atelier-frontend/public/ui/14.png
+!/atelier-frontend/public/ui/15.png
+!/atelier-frontend/public/ui/1з.png
+!/atelier-frontend/public/ui/asasas.png
+!/atelier-frontend/public/ui/preview/
+/atelier-frontend/public/ui/preview/*
+!/atelier-frontend/public/ui/preview/8.png
+!/atelier-frontend/public/ui/preview/9.png
+!/atelier-frontend/public/ui/preview/10.png
+!/atelier-frontend/public/ui/preview/11.png

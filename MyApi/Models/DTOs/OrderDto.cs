@@ -1,37 +1,26 @@
-namespace MyApi.Models.DTOs;
 using System.ComponentModel.DataAnnotations;
 
-public class OrderDto
+namespace MyApi.Models.DTOs;
+
+public sealed class CreateOrderDto
 {
+    [Required, StringLength(120)]
+    public string FirstName { get; set; } = "";
 
-    public int? Id { get; set; }  // Nullable для создания без ID
-    
-    [Required(ErrorMessage = "Имя клиента обязательно")]
-    public string CustomerName { get; set; } = string.Empty;
-    
-    [Required(ErrorMessage = "Telegram username обязателен")]
-    public string TgUsername { get; set; } = string.Empty;
-    
-    [Required(ErrorMessage = "Телефон обязателен")]
-    [Phone(ErrorMessage = "Неверный формат телефона")]
-    public string Phone { get; set; } = string.Empty;
-    
-    [Required(ErrorMessage = "Выберите хотя бы одну услугу")]
-    [MinLength(1, ErrorMessage = "Выберите хотя бы одну услугу")]
-    public List<int> ServiceIds { get; set; } = new();
-    
-    public List<string> ServiceNames { get; set; } = new();
-    
-    [Required(ErrorMessage = "Укажите общую стоимость")]
-    [Range(0.01, double.MaxValue, ErrorMessage = "Стоимость должна быть больше 0")]
-    public decimal TotalPrice { get; set; }
-    
-    public string Status { get; set; } = "New";
-    
+    [StringLength(120)]
+    public string? LastName { get; set; }
 
-    public DateTime? CreatedAt { get; set; }
-    
+    [Required, RegularExpression(@"\+?[0-9]{10,15}")]
+    public string Phone { get; set; } = "";
 
-    public DateTime? UpdatedAt { get; set; }
+    [Required, MinLength(1), MaxLength(20)]
+    public int[] ServiceIds { get; set; } = [];
+
+    public Guid RequestId { get; set; }
 }
 
+public sealed record OrderDto(
+    int Id, string CustomerName, string Phone, IReadOnlyList<int> ServiceIds,
+    IReadOnlyList<string> ServiceNames, decimal TotalPrice, string Status, DateTime CreatedAt, DateTime UpdatedAt);
+
+public sealed record UpdateOrderStatusDto([Required] string Status);

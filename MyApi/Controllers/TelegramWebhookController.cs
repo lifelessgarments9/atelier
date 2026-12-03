@@ -1,56 +1,61 @@
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MyApi.Models;
 using MyApi.Services;
 
-namespace MyApi.Controllers
+namespace MyApi.Controllers;
+
+[ApiController]
+[Route("api/telegramwebhook/webhook")]
+public sealed class TelegramWebhookController(AtelierContext db, TelegramService telegram, BotSettings bot)
+    : ControllerBase
 {
-    [ApiController]
-    [Route("api/[controller]")]
-    public class TelegramWebhookController : ControllerBase
+    [HttpPost]
+    [RequestSizeLimit(64 * 1024)]
+    public async Task<IActionResult> HandleWebhook(TelegramUpdate update, CancellationToken ct)
     {
-        private readonly AtelierContext _context;
-        private readonly TelegramService _telegram;
-        private readonly ILogger<TelegramWebhookController> _logger;
+        if (!bot.Enabled ||
+            !RegistrationSecurity.Matches(Request.Headers["X-Telegram-Bot-Api-Secret-Token"].ToString(), bot.WebhookSecret))
+            return Unauthorized();
 
-        public TelegramWebhookController(AtelierContext context, TelegramService telegram, ILogger<TelegramWebhookController> logger)
+        if (update.Message is not { Chat: { Type: "private" } chat, From: { Id: > 0, Username: not null } sender, Text: not null } message)
+            return Ok();
+
+        var match = Regex.Match(message.Text, @"\A/start register_([a-f0-9]{48})\z");
+        if (!match.Success)
+            return Ok();
+
+        var hash = RegistrationSecurity.HashChallenge(match.Groups[1].Value);
+        var now = DateTime.UtcNow;
+        var pending = await db.PendingRegistrations.SingleOrDefaultAsync(
+            p => p.ChallengeHash == hash && p.ExpiresAt > now, ct);
+        if (pending is null || pending.Attempts >= RegistrationSecurity.MaxAttempts ||
+            pending.Username != RegistrationSecurity.NormalizeUsername(sender.Username) ||
+            (pending.TelegramUserId.HasValue && pending.TelegramUserId != sender.Id))
         {
-            _context = context;
-            _telegram = telegram;
-            _logger = logger;
-        }
-
-        [HttpPost("webhook")]
-        public async Task<IActionResult> HandleWebhook([FromBody] TelegramUpdate update)
-        {
-            if (update.Message?.Text?.StartsWith("/start register_") == true)
-            {
-                var token = update.Message.Text.Replace("/start register_", "").Trim();
-                var chatId = update.Message.Chat.Id;
-                var username = update.Message.From.Username;
-
-                var pendingReg = await _context.PendingRegistrations
-                    .FirstOrDefaultAsync(pr => pr.Token == token && pr.ExpiresAt > DateTime.UtcNow);
-
-                if (pendingReg == null)
-                {
-                    await _telegram.SendMessageByChatId(chatId, "❌ Недействительная или просроченная ссылка регистрации.");
-                    return Ok();
-                }
-
-                // Сохраняем chat_id и генерируем код
-                pendingReg.TelegramChatId = chatId;
-                pendingReg.VerificationCode = new Random().Next(100000, 999999).ToString();
-                await _context.SaveChangesAsync();
-
-                // Отправляем код пользователю
-                await _telegram.SendMessageByChatId(chatId, 
-                    $"🔐 Код подтверждения Atelier\n\n" +
-                    $"Ваш код: `{pendingReg.VerificationCode}`\n\n" +
-                    $"Вернитесь на сайт и введите этот код для завершения регистрации.");
-            }
-
+            await telegram.SendMessageAsync(chat.Id, "Ссылка истекла или создана для другого Telegram-аккаунта.", ct);
             return Ok();
         }
+
+        if (pending.TelegramUserId is null)
+        {
+            pending.TelegramUserId = sender.Id;
+            pending.TelegramChatId = chat.Id;
+            pending.Version = Guid.NewGuid();
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return StatusCode(503);
+            }
+        }
+
+        var code = RegistrationSecurity.CodeFor(hash, bot.WebhookSecret);
+        var delivered = await telegram.SendMessageAsync(pending.TelegramChatId!.Value,
+            $"Код подтверждения Atelier: {code}. Введите его на сайте.", ct);
+        return delivered ? Ok() : StatusCode(503);
     }
 }

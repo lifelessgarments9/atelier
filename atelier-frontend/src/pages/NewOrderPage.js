@@ -1,328 +1,97 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { api } from '../api';
 import './NewOrderPage.css';
-import { useNavigate } from 'react-router-dom';
 
-function NewOrderPage({ services, currentUser }) {
+export default function NewOrderPage({ services, profile, onOrder }) {
+    const [params] = useSearchParams();
+    const [ids, setIds] = useState(() => {
+        const id = Number(params.get('service'));
+        return services.some(service => service.id === id) ? [id] : [];
+    });
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
+    const submission = useRef(null);
+    const inFlight = useRef(false);
     const navigate = useNavigate();
-    const [selectedServices, setSelectedServices] = useState([]);
-    const [step, setStep] = useState('services');
-    const [customerInfo, setCustomerInfo] = useState({ name: '', phone: '' });
-    const [userData, setUserData] = useState(null);
-    const [loading, setLoading] = useState(false);
-    const [showPersonalInfo, setShowPersonalInfo] = useState(true);
+    const total = services.filter(service => ids.includes(service.id))
+        .reduce((sum, service) => sum + service.price, 0);
 
-    useEffect(() => {
-        checkUserData();
-    }, [currentUser]);
-
-    const checkUserData = async () => {
-        try {
-            const response = await fetch(`http://localhost:5041/api/users/by-username/${currentUser}`);
-
-            if (response.ok) {
-                const user = await response.json();
-                setUserData(user);
-
-                const hasPersonalInfo = user.FirstName && user.LastName && user.Phone;
-
-                try {
-                    const userId = user.Id || user.id;
-
-                    if (userId) {
-                        const ordersResponse = await fetch(`http://localhost:5041/api/users/${userId}/orders`);
-                        if (ordersResponse.ok) {
-                            const orders = await ordersResponse.json();
-
-                            const shouldShowPersonalInfo = !hasPersonalInfo && orders.length === 0;
-                            setShowPersonalInfo(shouldShowPersonalInfo);
-
-                            if (hasPersonalInfo) {
-                                setCustomerInfo({
-                                    name: `${user.FirstName} ${user.LastName}`,
-                                    phone: user.Phone
-                                });
-                            }
-                        }
-                    }
-                } catch (error) {
-                    setShowPersonalInfo(!hasPersonalInfo);
-                }
-            } else {
-                setShowPersonalInfo(true);
-            }
-        } catch (error) {
-            setShowPersonalInfo(true);
-        }
-    };
-
-    const toggleService = (service) => {
-        setSelectedServices(prev =>
-            prev.find(s => s.id === service.id)
-                ? prev.filter(s => s.id !== service.id)
-                : [...prev, service]
-        );
-    };
-
-    const totalPrice = selectedServices.reduce((sum, service) => sum + service.price, 0);
-
-    const isValidPhone = (phone) => phone && phone.replace(/\D/g, '').length === 11;
-
-    const formatPhone = (value) => {
-        const digits = value.replace(/\D/g, '').substring(0, 11);
-        if (!digits) return '';
-        return `+7 (${digits.substring(1, 4)}) ${digits.substring(4, 7)}-${digits.substring(7, 9)}-${digits.substring(9, 11)}`;
-    };
-
-    const proceedToOrder = () => {
-        if (selectedServices.length === 0) {
-            alert('Выберите услуги');
+    async function send(event) {
+        event.preventDefault();
+        if (inFlight.current || ids.length === 0) return;
+        const form = new FormData(event.currentTarget);
+        const phone = form.get('phone').trim().replace(/[\s()-]/g, '');
+        if (!/^\+?[0-9]{10,15}$/.test(phone)) {
+            setError('Введите телефон от 10 до 15 цифр.');
             return;
         }
-
-        if (showPersonalInfo) {
-            setStep('info');
-        } else {
-            createOrder();
+        const order = {
+            firstName: form.get('firstName').trim(), lastName: form.get('lastName').trim(),
+            phone, serviceIds: ids,
+        };
+        if (!order.firstName) {
+            setError('Введите имя.');
+            return;
         }
-    };
-
-    const saveUser = async () => {
-        try {
-            const [firstName, ...lastNameParts] = customerInfo.name.split(' ');
-            const lastName = lastNameParts.join(' ') || '';
-
-            const userDataToSave = {
-                tgUsername: currentUser,
-                firstName: firstName,
-                lastName: lastName,
-                phone: customerInfo.phone,
-                role: "Customer",
-            };
-
-            let existingUser = null;
-            try {
-                const findResponse = await fetch(`http://localhost:5041/api/users/by-username/${currentUser}`);
-                if (findResponse.ok) {
-                    existingUser = await findResponse.json();
-                }
-            } catch (error) {
-                return false;
-            }
-
-            let response;
-            let url;
-
-            if (existingUser) {
-                const userId = existingUser.Id || existingUser.id;
-                if (!userId) return false;
-
-                url = `http://localhost:5041/api/users/${userId}`;
-                userDataToSave.id = userId;
-                response = await fetch(url, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(userDataToSave)
-                });
-            } else {
-                url = 'http://localhost:5041/api/users';
-                response = await fetch(url, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(userDataToSave)
-                });
-            }
-
-            if (response.ok) {
-                const savedUser = await response.json();
-                setUserData(savedUser);
-                setShowPersonalInfo(false);
-                await checkUserData();
-                return true;
-            }
-            return false;
-        } catch (error) {
-            return false;
+        const key = JSON.stringify(order);
+        if (submission.current?.key !== key) {
+            submission.current = { key, requestId: window.crypto.randomUUID() };
         }
-    };
-
-    const createOrder = async () => {
-        if (loading) return;
-        setLoading(true);
-
+        inFlight.current = true;
+        setSaving(true);
+        setError('');
         try {
-            if (showPersonalInfo) {
-                if (!customerInfo.name || !customerInfo.phone) {
-                    alert('Заполните все поля');
-                    return;
-                }
-
-                if (!isValidPhone(customerInfo.phone)) {
-                    alert('Введите корректный номер телефона (11 цифр)');
-                    return;
-                }
-
-                const saved = await saveUser();
-                if (!saved) {
-                    alert('Ошибка при сохранении данных пользователя');
-                    return;
-                }
-            }
-
-            const orderData = {
-                CustomerName: customerInfo.name,
-                TgUsername: currentUser,
-                Phone: customerInfo.phone,
-                ServiceIds: selectedServices.map(s => s.id),
-                ServiceNames: selectedServices.map(s => s.name),
-                TotalPrice: totalPrice,
-                Status: "New"
-            };
-
-            const response = await fetch('http://localhost:5041/api/orders', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(orderData)
-            });
-
-            if (!response.ok) {
-                throw new Error('Ошибка создания заказа');
-            }
-
-            await checkUserData();
-            alert('Заказ успешно создан!');
-            navigate('/');
-
-        } catch (error) {
-            alert('Ошибка при создании заказа');
+            await api('/orders', { method: 'POST', body: { ...order, requestId: submission.current.requestId } });
+            onOrder(order);
+            navigate('/profile', { state: { created: true }, replace: true });
+        } catch (failure) {
+            setError(failure.message);
         } finally {
-            setLoading(false);
+            inFlight.current = false;
+            setSaving(false);
         }
-    };
+    }
 
     return (
-        <div className="new-order-page">
+        <main className="new-order-page">
             <div className="container">
-                <button className="back-btn" onClick={() => navigate('/profile')}>← Назад</button>
-
-                <h2>Новый заказ</h2>
-
-                <div className="steps">
-                    <div className={`step ${step === 'services' ? 'active' : ''}`}>1. Услуги</div>
-                    {showPersonalInfo && <div className={`step ${step === 'info' ? 'active' : ''}`}>2. Данные</div>}
-                </div>
-
-                {step === 'services' && (
-                    <div className="services-step">
-                        <h3>Выберите услуги</h3>
-
-                        <div className="services-grid">
-                            {services.map(service => (
-                                <div
-                                    key={service.id}
-                                    className={`service-card ${selectedServices.find(s => s.id === service.id) ? 'selected' : ''}`}
-                                    onClick={() => toggleService(service)}
-                                >
-                                    <div className="checkbox">
-                                        {selectedServices.find(s => s.id === service.id) && '✓'}
-                                    </div>
-                                    <h4>{service.name}</h4>
-                                    <p>{service.description}</p>
-                                    <div className="price">{service.price} ₽</div>
-                                </div>
-                            ))}
-                        </div>
-
-                        {selectedServices.length > 0 && (
-                            <div className="summary">
-                                <h4>Выбранные услуги:</h4>
-                                {selectedServices.map(service => (
-                                    <div key={service.id} className="item">
-                                        <span>{service.name}</span>
-                                        <span>{service.price} ₽</span>
-                                    </div>
-                                ))}
-                                <div className="total">Итого: {totalPrice} ₽</div>
-                            </div>
-                        )}
-
-                        <button
-                            className="btn-primary"
-                            onClick={proceedToOrder}
-                            disabled={selectedServices.length === 0 || loading}
-                        >
-                            {showPersonalInfo ? 'Продолжить' : (loading ? 'Создание...' : 'Создать заказ')}
-                        </button>
-                    </div>
-                )}
-
-                {step === 'info' && showPersonalInfo && (
-                    <div className="info-step">
-                        <h3>Ваши данные для заказа</h3>
-
-                        <div className="order-preview">
-                            <h4>Ваш заказ:</h4>
-                            {selectedServices.map(service => (
-                                <div key={service.id} className="item">
-                                    <span>{service.name}</span>
-                                    <span>{service.price} ₽</span>
-                                </div>
-                            ))}
-                            <div className="total">Итого: {totalPrice} ₽</div>
-                        </div>
-
-                        <div className="form">
-                            <div className="form-group">
-                                <label>ФИО *</label>
-                                <input
-                                    type="text"
-                                    value={customerInfo.name}
-                                    onChange={(e) => setCustomerInfo({...customerInfo, name: e.target.value})}
-                                    placeholder="Иван Иванов"
-                                    disabled={loading}
-                                />
-                            </div>
-
-                            <div className="form-group">
-                                <label>Телефон *</label>
-                                <input
-                                    type="tel"
-                                    value={customerInfo.phone}
-                                    onChange={(e) => setCustomerInfo({...customerInfo, phone: formatPhone(e.target.value)})}
-                                    placeholder="+7 (999) 999-99-99"
-                                    disabled={loading}
-                                />
-                                {customerInfo.phone && !isValidPhone(customerInfo.phone) && (
-                                    <div className="error">Введите 11 цифр номера телефона</div>
-                                )}
-                            </div>
-
-                            <div className="user-note">
-                                <p><strong>Telegram:</strong> @{currentUser}</p>
-                                <p>Эти данные сохранятся для будущих заказов</p>
-                            </div>
-                        </div>
-
-                        <div className="actions">
-                            <button
-                                className="btn-secondary"
-                                onClick={() => setStep('services')}
-                                disabled={loading}
-                            >
-                                ← Назад к услугам
-                            </button>
-                            <button
-                                className="btn-primary"
-                                onClick={createOrder}
-                                disabled={!customerInfo.name || !customerInfo.phone || !isValidPhone(customerInfo.phone) || loading}
-                            >
-                                {loading ? 'Создание...' : 'Создать заказ'}
-                            </button>
-                        </div>
-                    </div>
-                )}
+                <Link className="back-btn" to="/profile">← В профиль</Link>
+                <h1>Новый заказ</h1>
+                <form onSubmit={send}>
+                    <fieldset disabled={saving} className="services-step">
+                        <legend>Услуги</legend>
+                        {services.length === 0 && <p>В каталоге пока нет услуг.</p>}
+                        {services.map(service => (
+                            <label key={service.id} className="item">
+                                <input type="checkbox" checked={ids.includes(service.id)} onChange={event => {
+                                    const checked = event.target.checked;
+                                    setIds(previous => checked ? [...previous, service.id] : previous.filter(id => id !== service.id));
+                                }} />
+                                <span>{service.name}</span>
+                                <span>{service.price.toLocaleString('ru-RU')} ₽</span>
+                            </label>
+                        ))}
+                    </fieldset>
+                    <fieldset disabled={saving} className="info-step">
+                        <legend>Контакты</legend>
+                        <label className="form-group">Имя
+                            <input name="firstName" defaultValue={profile.firstName || ''} autoComplete="given-name" maxLength={120} required />
+                        </label>
+                        <label className="form-group">Фамилия
+                            <input name="lastName" defaultValue={profile.lastName || ''} autoComplete="family-name" maxLength={120} />
+                        </label>
+                        <label className="form-group">Телефон
+                            <input name="phone" type="tel" defaultValue={profile.phone || ''} autoComplete="tel" required />
+                        </label>
+                    </fieldset>
+                    <p>Предварительная сумма {total.toLocaleString('ru-RU')} ₽</p>
+                    {error && <p role="alert">{error}</p>}
+                    <button className="btn-primary" disabled={saving || ids.length === 0}>
+                        {saving ? 'Отправляем…' : 'Отправить заказ'}
+                    </button>
+                </form>
             </div>
-        </div>
+        </main>
     );
 }
-
-export default NewOrderPage;

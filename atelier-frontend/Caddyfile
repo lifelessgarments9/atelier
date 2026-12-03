@@ -1,0 +1,28 @@
+{$SITE_ADDRESS::8080} {
+    encode zstd gzip
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+
+    handle /api/* {
+        header Cache-Control "no-store"
+        reverse_proxy api:8080
+    }
+
+    handle /models/* {
+        root * /srv/media
+        @export path_regexp models ^/models/[A-Za-z0-9_/-]+\.(glb|fbx|png|jpg|jpeg|webp)$
+        route {
+            file_server @export
+            respond 404
+        }
+    }
+
+    handle {
+        root * /srv/site
+        @route not path *.*
+        try_files @route {path} /index.html
+        file_server
+    }
+}
